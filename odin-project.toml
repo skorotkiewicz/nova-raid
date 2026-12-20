@@ -1,5 +1,5 @@
 [project]
-name = "taito"
+name = "nova-raid"
 source = "src"
 output = "build"
 

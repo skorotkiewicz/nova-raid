@@ -4,6 +4,11 @@ An 8-bit arcade shooter written in Odin using `vendor:raylib`. The game builds i
 
 ## Play
 
+- **Browser:** [Play on GitHub Pages](https://skorotkiewicz.github.io/nova-raid/).
+- **Desktop:** [Download a release](https://github.com/skorotkiewicz/nova-raid/releases) for Linux x64, macOS (Apple Silicon), or Windows x64. Extract the archive and run `nova-raid` (`nova-raid.exe` on Windows). The Linux binary is built on Ubuntu 24.04 and requires the system X11 runtime (`libx11-6` on Debian/Ubuntu) and an X11 or Xwayland session.
+
+To build and run from source:
+
 ```sh
 just setup-odin  # only needed if the project toolchain is missing
 just run
@@ -39,7 +44,7 @@ just run-wasm       # open http://127.0.0.1:8080
 just run-wasm 9000  # or choose another port
 ```
 
-`just build-wasm` produces a static site in `build/taito-web/`. Upload the contents to a static host that serves `.wasm` as `application/wasm`. Use HTTP rather than opening `index.html` directly. Scores live in browser `localStorage` per origin (including the port), separately from the desktop score file.
+`just build-wasm` produces a static site in `build/nova-raid-web/`. Upload the contents to a static host that serves `.wasm` as `application/wasm`. Use HTTP rather than opening `index.html` directly. Scores live in browser `localStorage` per origin (including the port), separately from the desktop score file.
 
 ## Development
 
@@ -52,3 +57,10 @@ just run-wasm 9000  # or choose another port
 - `src/scores.odin`, `src/scores_file.odin`: shared leaderboard and desktop score file
 - `src/browser.odin`, `web/`: browser callbacks, HTML shell and local storage
 - `src/main.odin`: raylib resources, input and rendering loop
+
+## Publishing
+
+```sh
+git tag -a v0.1.0 -m "Nova Raid v0.1.0"
+git push origin v0.1.0
+```

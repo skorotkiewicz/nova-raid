@@ -1,33 +1,99 @@
-# Odin project workflow - https://github.com/casey/just
-# Setup requires bash, curl, jq, tar, unzip; Linux or macOS.
-# macOS requires Xcode Command Line Tools.
-# Run `just` to list recipes.
-#
-# Toolchain (odin, ols, odinfmt) lives in $ODIN_HOME (default: ~/odin-dev).
-# Everything the project generates lives in ./build.
-# Pin releases with ODIN_VERSION / OLS_VERSION (default: latest).
+# just-odin • Copy this file into a project and run `just init` or `just init raylib`.
+# Linux/macOS: just, bash, Python 3.11+ (stdlib tomllib). Setup: curl, jq, tar, unzip.
+# On macOS install Xcode Command Line Tools. Run `just doctor` to check your setup.
+# Optional odin-project.toml: `just config` prints effective values in TOML format.
+# Environment overrides: ODIN_VERSION, OLS_VERSION, ODIN_HOME (default ~/odin-dev).
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 set script-interpreter := ["bash", "-euo", "pipefail"]
 set positional-arguments := true
 
-odin_home := env("ODIN_HOME", env("HOME", ".") / "odin-dev")
+# Read once, next to the justfile. Treat TOML as data, never as shell commands.
+parsed := ```
+    python3 - <<'PY'
+    import os, re, sys
+    from pathlib import Path
+    if sys.version_info < (3, 11):
+        sys.exit('just-odin requires Python 3.11+ for tomllib')
+    import tomllib
+
+    manifest = Path('odin-project.toml')
+    def fail(message):
+        sys.exit(f'{manifest}: {message}')
+
+    try:
+        data = tomllib.loads(manifest.read_text(encoding='utf-8')) if manifest.exists() else {}
+    except (OSError, ValueError) as err:
+        fail(err)
+
+    def setting(section, key, default):
+        table = data.get(section, {})
+        if not isinstance(table, dict):
+            fail(f'[{section}] must be a table')
+        value = table.get(key, default)
+        if not isinstance(value, str) or not value.strip():
+            fail(f'{section}.{key} must be a non-empty string')
+        return value
+
+    def directory(key, default):
+        raw = setting('project', key, default)
+        path = Path(raw)
+        if path.is_absolute() or '..' in path.parts or '.git' in path.parts:
+            fail(f'project.{key} must stay inside the project, outside .git')
+        if not re.fullmatch(r'[A-Za-z0-9_./ -]+', raw) or str(path).startswith('-'):
+            fail(f'invalid project.{key}: {raw!r}')
+        if any(part.is_symlink() for part in (path, *path.parents)):
+            fail(f'project.{key} cannot traverse a symlink')
+        if path.exists() and not path.is_dir():
+            fail(f'project.{key} is not a directory: {path}')
+        return path
+
+    default = re.sub(r'[^A-Za-z0-9_.-]+', '-', Path.cwd().name).strip('.-') or 'app'
+    name = setting('project', 'name', default)
+    if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', name):
+        fail('project.name must be a filename like nova-raid')
+    source = directory('source', 'src')
+    output = directory('output', 'build')
+    if output == Path('.') or output == source or output in source.parents:
+        fail('project.output cannot be the project root, source, or a parent of source')
+    if source != Path('.') and source in output.parents:
+        fail('project.output must be outside project.source')
+    print(f'name={name}\nsource={source}\noutput={output}')
+    for key in ('odin', 'ols'):
+        tag = os.getenv(key.upper() + '_VERSION', setting('toolchain', key, 'latest'))
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+-]*', tag):
+            fail(f'invalid {key} release tag: {tag!r}')
+        print(f'{key}={tag}')
+    PY
+    ```
+
+# --dry-run deliberately skips backticks. Use explicit placeholders for that preview.
+settings := if parsed =~ '^name=' { parsed } else {
+    "name=<name>\nsource=<source>\noutput=<output>\nodin=latest\nols=latest"
+}
+name         := replace_regex(settings, '(?ms)\A.*?^name=([^\n]+).*\z', '$1')
+source       := replace_regex(settings, '(?ms)\A.*?^source=([^\n]+).*\z', '$1')
+out          := replace_regex(settings, '(?ms)\A.*?^output=([^\n]+).*\z', '$1')
+odin_version := replace_regex(settings, '(?ms)\A.*?^odin=([^\n]+).*\z', '$1')
+ols_version  := replace_regex(settings, '(?ms)\A.*?^ols=([^\n]+).*\z', '$1')
+
+# Keep the original default installation. A pin selects an isolated pair of tools,
+# so switching projects never replaces another project's compiler or formatter.
+base_home := env("ODIN_HOME", env("HOME") / "odin-dev")
+odin_home := if odin_version + "/" + ols_version == "latest/latest" {
+    base_home
+} else {
+    (base_home + "-versions") / odin_version / ols_version
+}
 odin      := odin_home / "odin"
 ols       := odin_home / "ols"
 odinfmt   := odin_home / "odinfmt"
 
-# Source directory ("src" or "." for the project root).
-source := "src"
-out    := "build"
-name   := file_name(justfile_directory())
-
 binary      := out / name
+test_binary := out / (name + "-test")
 wasi_binary := out / (name + "-wasi.wasm")
 web_binary  := out / (name + "-web.wasm")
-web_dir     := out / "web"
-
-odin_version := env("ODIN_VERSION", "latest")
-ols_version  := env("OLS_VERSION", "latest")
+web_dir     := out / (name + "-web")
 
 odin_api := (
     "https://api.github.com/repos/odin-lang/Odin/releases/" +
@@ -47,19 +113,83 @@ alias w := watch
 
 [private]
 default:
-    @just --justfile "{{justfile()}}" --list --unsorted
+    @just --justfile {{quote(justfile())}} --list --unsorted
 
 # --- toolchain --------------------------------------------------------------
+
+# Print the effective odin-project.toml, including environment overrides.
+[group('project')]
+[script]
+config:
+    cat <<'TOML'
+    [project]
+    name = "{{name}}"
+    source = "{{source}}"
+    output = "{{out}}"
+
+    [toolchain]
+    odin = "{{odin_version}}"
+    ols = "{{ols_version}}"
+    TOML
+
+# Diagnose the selected toolchain without installing or changing anything.
+[group('toolchain')]
+[script]
+doctor:
+    home={{quote(odin_home)}}
+    printf 'Project: %s (%s → %s)\nToolchain: %s\n' '{{name}}' '{{source}}' '{{binary}}' "$home"
+    missing=0
+    check() {
+        if command -v "$1" >/dev/null; then
+            printf '  ✓ %s\n' "${1##*/}"
+        elif [[ "${2:-}" == optional ]]; then
+            printf '  ○ %s (optional)\n' "$1"
+        else
+            printf '  ✗ %s (missing)\n' "$1"
+            missing=1
+        fi
+    }
+    for cmd in bash python3 curl jq tar unzip cc "$home/odin" "$home/ols" "$home/odinfmt"; do check "$cmd"; done
+    for cmd in git entr wasmtime; do check "$cmd" optional; done
+    if [[ -d "$home/vendor/raylib" ]]; then echo '  ✓ raylib'; else echo '  ○ raylib (optional)'; fi
+    if [[ ! -d "$home/core" || ! -d "$home/builtin" ]]; then
+        echo 'Missing core or builtin packages.'
+        missing=1
+    fi
+    if (( missing )); then echo 'Install prerequisites, then run `just setup`.'; exit 1; fi
+    "$home/odin" version
+    printf 'OLS: %s\n' "$(cat "$home/.ols-version" 2>/dev/null || echo unknown)"
+
+# Protect both installation and uninstallation, including symlinked parents.
+[private]
+[script]
+check-toolchain-path:
+    python3 - {{quote(odin_home)}} <<'PY'
+    import sys
+    from pathlib import Path
+    path = Path(sys.argv[1])
+    target = path.resolve()
+    if (not path.is_absolute() or path.is_symlink() or '.git' in target.parts or
+            any(target == p or target in p.parents for p in (Path.home().resolve(), Path.cwd()))):
+        sys.exit(f'Unsafe ODIN_HOME: {path}')
+    if target.exists() and not target.is_dir():
+        sys.exit(f'Not a directory: {target}')
+    if target.is_dir() and any(target.iterdir()) and not (
+            ((target/'odin').is_file() and (target/'core').is_dir()) or
+            ((target/'ols').is_file() and (target/'builtin').is_dir())):
+        sys.exit(f'Not an Odin toolchain: {target}')
+    PY
 
 # Install Odin or OLS; stage downloads and restore old files on failure.
 [private]
 [script]
-install-tool tool force="false":
-    home="{{odin_home}}"
+install-tool tool force="false": check-toolchain-path
+    home={{quote(odin_home)}}
     if [[ "{{tool}}" == odin ]]; then
-        if [[ "{{force}}" != true && -x "$home/odin" && -d "$home/core" ]]; then
-            installed="$("$home/odin" version 2>/dev/null || true)"
-            if [[ "{{odin_version}}" == latest || "$installed" == *"{{odin_version}}"* ]]; then
+        if [[ {{quote(force)}} != true && -x "$home/odin" && -d "$home/core" ]]; then
+            installed="$("$home/odin" version)"
+            stamp="$(cat "$home/.odin-version" 2>/dev/null || true)"
+            if [[ "{{odin_version}}" == latest || "$stamp" == "{{odin_version}}" ]]; then
                 printf '%s\n' "$installed"
                 exit 0
             fi
@@ -67,7 +197,7 @@ install-tool tool force="false":
         api='{{odin_api}}'
         format=tar
     else
-        if [[ "{{force}}" != true && -x "$home/ols" && -x "$home/odinfmt" && -d "$home/builtin" ]]; then
+        if [[ {{quote(force)}} != true && -x "$home/ols" && -x "$home/odinfmt" && -d "$home/builtin" ]]; then
             stamp="$(cat "$home/.ols-version" 2>/dev/null || true)"
             if [[ "{{ols_version}}" == latest || "$stamp" == "{{ols_version}}" ]]; then
                 echo 'OLS and odinfmt already installed'
@@ -130,11 +260,12 @@ install-tool tool force="false":
         if [[ -d "$home" ]]; then
             shopt -s nullglob dotglob
             for entry in "$home"/*; do
-                case "${entry##*/}" in odin|core|base|vendor|shared) continue ;; esac
+                case "${entry##*/}" in odin|core|base|vendor|shared|.odin-version) continue ;; esac
                 cp -R "$entry" "$tmp/unpack/"
             done
             mv "$home" "$tmp/previous"
         fi
+        printf '%s\n' "$tag" > "$tmp/unpack/.odin-version"
         mv "$tmp/unpack" "$home"
         swapped=odin
         "$home/odin" version
@@ -176,224 +307,219 @@ update: (setup-odin "true") (setup-ols "true")
 # Show the installed toolchain.
 [group('toolchain')]
 info:
-    "{{odin}}" version
-    "{{odin}}" report
-    @printf 'OLS:     %s\nodinfmt: %s\n' '{{ols}}' '{{odinfmt}}'
+    {{quote(odin)}} version
+    {{quote(odin)}} report
+    @printf 'OLS:     %s\nodinfmt: %s\n' {{quote(ols)}} {{quote(odinfmt)}}
 
 # --- project ----------------------------------------------------------------
 
-# Initialize a project without overwriting existing files.
+# Validate the template before setup so a typo never triggers a download.
+[private]
+validate-template template:
+    @case {{quote(template)}} in cli|raylib) ;; *) echo 'Usage: just init [cli|raylib]' >&2; exit 1 ;; esac
+
+# Create a CLI (default) or raylib project. Never replace existing source or config.
 [group('project')]
 [script]
-init: setup
-    ok() { if [[ -t 1 ]]; then printf '\033[32m%s\033[0m\n' "$*"; else printf '%s\n' "$*"; fi; }
-    write() {
-        if [[ -e "$1" || -L "$1" ]]; then return; fi
-        cat > "$1"
-        ok "Created $1"
-    }
-    mkdir -p "{{source}}"
-    if ! compgen -G "{{source}}/*.odin" > /dev/null; then
-        write "{{source}}/main.odin" <<'EOF'
-    package main
+init template="cli": (validate-template template) setup
+	write() {
+	    if [[ -e "$1" || -L "$1" ]]; then return; fi
+	    cat > "$1"
+	    printf 'Created %s\n' "$1"
+	}
+	if [[ ! -e odin-project.toml && ! -L odin-project.toml ]]; then
+	    just --justfile {{quote(justfile())}} config > odin-project.toml
+	    echo 'Created odin-project.toml'
+	fi
+	mkdir -p "{{source}}"
+	if ! compgen -G "{{source}}/*.odin" > /dev/null; then
+	    if [[ {{quote(template)}} == raylib ]]; then
+	        write "{{source}}/main.odin" <<'EOF'
+	package main
 
-    import "core:fmt"
+	import rl "vendor:raylib"
 
-    main :: proc() {
-    	fmt.println(greeting())
-    }
-    EOF
-        write "{{source}}/app.odin" <<'EOF'
-    package main
+	main :: proc() {
+		rl.InitWindow(800, 450, "{{name}}")
+		defer rl.CloseWindow()
+		rl.SetTargetFPS(60)
+		x: f32 = 400
+		for !rl.WindowShouldClose() {
+			direction := f32(int(rl.IsKeyDown(.RIGHT)) - int(rl.IsKeyDown(.LEFT)))
+			x = move(x, direction, rl.GetFrameTime())
+			rl.BeginDrawing()
+			rl.ClearBackground(rl.DARKBLUE)
+			rl.DrawRectangle(i32(x) - 12, 213, 24, 24, rl.GOLD)
+			rl.DrawText("Move with the arrow keys", 20, 20, 20, rl.RAYWHITE)
+			rl.EndDrawing()
+		}
+	}
+	EOF
+	        write "{{source}}/app.odin" <<'EOF'
+	package main
 
-    greeting :: proc() -> string {
-    	return "Hello, Odin!"
-    }
-    EOF
-        write "{{source}}/app_test.odin" <<'EOF'
-    #+test
-    package main
+	move :: proc(x, direction, dt: f32) -> f32 {
+		return clamp(x + direction * dt * 240, 12, 788)
+	}
+	EOF
+	        write "{{source}}/app_test.odin" <<'EOF'
+	#+test
+	package main
 
-    import "core:testing"
+	import "core:testing"
 
-    @(test)
-    test_greeting :: proc(t: ^testing.T) {
-    	testing.expect_value(t, greeting(), "Hello, Odin!")
-    }
-    EOF
-    fi
+	@(test)
+	test_movement :: proc(t: ^testing.T) {
+		testing.expect_value(t, move(20, -1, 1), 12)
+		testing.expect_value(t, move(780, 1, 1), 788)
+	}
+	EOF
+	    else
+	        write "{{source}}/main.odin" <<'EOF'
+	package main
 
-    write ols.json <<'EOF'
-    {
-      "$schema": "https://raw.githubusercontent.com/DanielGavin/ols/master/misc/ols.schema.json",
-      "odin_command": "{{odin}}",
-      "enable_document_symbols": true,
-      "enable_hover": true,
-      "enable_snippets": true,
-      "profile": "default",
-      "profiles": [{"name": "default", "checker_path": ["{{source}}"]}]
-    }
-    EOF
+	import "core:fmt"
 
-    write odinfmt.json <<'EOF'
-    {
-      "$schema": "https://raw.githubusercontent.com/DanielGavin/ols/master/misc/odinfmt.schema.json",
-      "character_width": 100,
-      "tabs": true,
-      "tabs_width": 4,
-      "newline_limit": 2,
-      "newline_style": "LF",
-      "sort_imports": true
-    }
-    EOF
+	main :: proc() {
+		fmt.println(greeting())
+	}
+	EOF
+	        write "{{source}}/app.odin" <<'EOF'
+	package main
 
-    write .editorconfig <<'EOF'
-    root = true
+	greeting :: proc() -> string {
+		return "Hello, Odin!"
+	}
+	EOF
+	        write "{{source}}/app_test.odin" <<'EOF'
+	#+test
+	package main
 
-    [*]
-    charset = utf-8
-    end_of_line = lf
-    insert_final_newline = true
-    trim_trailing_whitespace = true
+	import "core:testing"
 
-    [*.odin]
-    indent_style = tab
-    indent_size = 4
-    tab_width = 4
-    EOF
+	@(test)
+	test_greeting :: proc(t: ^testing.T) {
+		testing.expect_value(t, greeting(), "Hello, Odin!")
+	}
+	EOF
+	    fi
+	fi
 
-    write .gitattributes <<'EOF'
-    * text=auto
-    *.odin text eol=lf
-    *.json text eol=lf
-    *.wasm binary
-    EOF
+	write ols.json <<'EOF'
+	{
+	  "$schema": "https://raw.githubusercontent.com/DanielGavin/ols/master/misc/ols.schema.json",
+	  "odin_command": "odin",
+	  "enable_document_symbols": true,
+	  "enable_hover": true,
+	  "enable_snippets": true,
+	  "profile": "default",
+	  "profiles": [{"name": "default", "checker_path": ["{{source}}"]}]
+	}
+	EOF
 
-    touch .gitignore
-    grep -Fxq '/{{out}}/' .gitignore || printf '/%s/\n' '{{out}}' >> .gitignore
+	write odinfmt.json <<'EOF'
+	{
+	  "$schema": "https://raw.githubusercontent.com/DanielGavin/ols/master/misc/odinfmt.schema.json",
+	  "character_width": 100,
+	  "tabs": true,
+	  "tabs_width": 4,
+	  "newline_limit": 2,
+	  "newline_style": "LF",
+	  "sort_imports": true
+	}
+	EOF
 
-    write README.md <<'EOF'
-    # {{name}}
+	write .editorconfig <<'EOF'
+	root = true
 
-    An Odin project. Run `just` to list all recipes.
+	[*]
+	charset = utf-8
+	end_of_line = lf
+	insert_final_newline = true
+	trim_trailing_whitespace = true
 
-    ## Everyday commands
+	[*.odin]
+	indent_style = tab
+	indent_size = 4
+	tab_width = 4
+	EOF
 
-    - `just run`: debug build and run; extra arguments go to the program
-    - `just build`: optimized build into `build/`
-    - `just watch`: rerun on file changes (requires entr)
-    - `just test`: run @(test) procedures
-    - `just fmt` / `just lint`: format / strict checks
-    - `just ci`: fmt-check, lint, test, build
+	write .gitattributes <<'EOF'
+	* text=auto
+	*.odin text eol=lf
+	*.json text eol=lf
+	*.wasm binary
+	EOF
 
-    ## WebAssembly
+	touch .gitignore
+	grep -Fxq '/{{out}}/' .gitignore || printf '/%s/\n' '{{out}}' >> .gitignore
 
-    - `just run-wasi`: build and run the WASI module (requires wasmtime)
-    - `just run-wasm`: build and serve the browser module at http://127.0.0.1:8080
+	write README.md <<'EOF'
+	# {{name}}
 
-    ## Toolchain
+	An Odin project. Run `just` to list all recipes.
 
-    - `just setup`: install missing Odin/OLS into `$ODIN_HOME`
-    - `just update`: force-update to the selected releases
-    - Pin versions with `ODIN_VERSION` / `OLS_VERSION` (default: latest)
-    EOF
+	## Everyday commands
 
-    # if command -v git >/dev/null && ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    if command -v git >/dev/null && [[ ! -e .git ]]; then
-        git init -q
-    fi
-    ok "Project initialized"
+	- `just run`: debug build and run; extra arguments go to the program
+	- `just build`: optimized build into `{{out}}/`
+	- `just watch`: rerun on file changes (requires entr)
+	- `just test`: run @(test) procedures
+	- `just fmt` / `just lint`: format / strict checks
+	- `just ci`: fmt-check, lint, test, build
 
-# # Uninstall Odin, OLS, and odinfmt safely.
-# [group('toolchain')]
-# [script]
-# uninstall-toolchain:
-#     home="{{odin_home}}"
-#
-#     if [[ ! -e "$home" && ! -L "$home" ]]; then
-#         echo 'Toolchain is already absent.'
-#         exit 0
-#     fi
-#
-#     [[ -d "$home" && ! -L "$home" ]] || {
-#         echo "Unsafe toolchain path: $home" >&2
-#         exit 1
-#     }
-#
-#     target="$(cd -P -- "$home" && pwd -P)"
-#     user_home="$(cd -P -- "$HOME" && pwd -P)"
-#     project="$(pwd -P)"
-#
-#     if [[ "$target" == / ||
-#           "$target" == "$user_home" ||
-#           "$target" == "$project" ||
-#           "$user_home" == "$target/"* ||
-#           "$project" == "$target/"* ||
-#           "$target" == */.git ||
-#           "$target" == */.git/* ]]; then
-#         echo "Unsafe ODIN_HOME: $target" >&2
-#         exit 1
-#     fi
-#
-#     if [[ ! -x "$home/odin" && ! -x "$home/ols" &&
-#           ! -x "$home/odinfmt" && ! -d "$home/core" &&
-#           ! -d "$home/builtin" ]]; then
-#         echo "Not recognized as an Odin toolchain: $target" >&2
-#         exit 1
-#     fi
-#
-#     printf 'Remove toolchain (%s)? [y/N] ' "$target"
-#     read -r answer
-#     [[ "$answer" == [yY] ]] || { echo 'Cancelled'; exit 0; }
-#
-#     rm -rf -- "$home"
-#     echo 'Toolchain uninstalled.'
-#
+	## WebAssembly
 
-# Remove scaffold files; preserve toolchain and Git history.
+	- `just run-wasi`: build and run the WASI module (requires wasmtime)
+	- `just run-wasm`: build and serve the browser module at http://127.0.0.1:8080
+
+	## Toolchain
+
+	- `just setup`: install missing Odin/OLS into `$ODIN_HOME`
+	- `just update`: force-update to the selected releases
+	- `just doctor` checks the environment; `just config` prints effective settings
+	- Edit `odin-project.toml` to set the binary name, source, output and release tags.
+	- `ODIN_VERSION` and `OLS_VERSION` override the manifest. Run `just setup` after changing pins.
+	- Put the selected toolchain on your editor's PATH (`just --evaluate odin_home`).
+	EOF
+
+	if command -v git >/dev/null && ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+	    git init -q
+	fi
+	echo "Project initialized"
+
+# Delete known generated files only. Preserve source, configuration and unrelated files.
 [group('project')]
 [script]
 clean:
-    src="{{source}}"
-    case "$src" in ""|/*|..|../*|*/..|*/../*) echo "Unsafe source path: $src" >&2; exit 1 ;; esac
-
-    printf 'Delete source (%s), scaffold files, and %s/? [y/N] ' "$src" '{{out}}'
-    read -r answer
-    [[ "$answer" == [yY] ]] || { echo 'Cancelled'; exit 0; }
-
-    if [[ "$src" == . || "$src" == ./ ]]; then
-        rm -f -- main.odin app.odin app_test.odin
-    else
-        rm -rf -- "$src"
+    rm -f -- '{{binary}}' '{{binary}}-run' '{{test_binary}}' '{{wasi_binary}}' '{{web_binary}}'
+    web='{{web_dir}}'
+    if [[ -d "$web" && ! -L "$web" && -f "$web/.just-odin" ]]; then
+        rm -f -- "$web/index.html" "$web/odin.js" "$web/{{name}}-web.wasm" "$web/.just-odin"
+        rmdir "$web" 2>/dev/null || true
     fi
+    rmdir '{{out}}' 2>/dev/null || true
 
-    rm -rf -- "{{out}}"
-    rm -f -- ols.json odinfmt.json .editorconfig .gitattributes README.md
-    echo 'Cleaned scaffold; preserved toolchain, justfile, .git and .gitignore.'
-
-# Uninstall Odin, OLS, and odinfmt.
+# Uninstall the selected toolchain only, after confirmation.
 [group('toolchain')]
 [script]
-uninstall-toolchain:
-    home="{{odin_home}}"
-    case "$home" in ""|/|.|..|../*|*/../*|*/..|"${HOME:-}") echo "Unsafe ODIN_HOME: $home" >&2; exit 1 ;; esac
-
-    printf 'Remove toolchain (%s)? [y/N] ' "$home"
+uninstall-toolchain: check-toolchain-path
+    home={{quote(odin_home)}}
+    if [[ ! -d "$home" ]]; then echo 'Toolchain is already absent.'; exit 0; fi
+    target="$(cd -P -- "$home" && pwd -P)"
+    printf 'Remove the entire toolchain directory (%s)? [y/N] ' "$target"
     read -r answer
     [[ "$answer" == [yY] ]] || { echo 'Cancelled'; exit 0; }
-
-    rm -rf -- "$home"
-    echo 'Toolchain uninstalled.'
-
+    rm -rf -- "$target"
 
 # --- build ------------------------------------------------------------------
 
 # Shared build driver: output path plus any `odin build` flags.
 [private]
 compile output *flags:
-    @test -x "{{odin}}" || { echo "Odin is not installed; run: just setup" >&2; exit 1; }
+    @test -x {{quote(odin)}} || { echo "Odin is not installed; run: just setup" >&2; exit 1; }
     @mkdir -p "{{out}}"
-    "{{odin}}" build "{{source}}" -out:"{{output}}" {{flags}}
+    {{quote(odin)}} build "{{source}}" -out:{{quote(output)}} "${@:2}"
 
 # Optimized executable.
 [group('build')]
@@ -428,7 +554,8 @@ build-wasm: (compile web_binary "-target:js_wasm32" "-o:size")
 # Compile in debug mode and run; extra arguments go to the program.
 [group('run')]
 run *args:
-    "{{odin}}" run "{{source}}" -debug -- "$@"
+    @mkdir -p "{{out}}"
+    {{quote(odin)}} run "{{source}}" -out:"{{binary}}-run" -debug -- "$@"
 
 # Build the optimized executable, then run it with program arguments.
 [group('run')]
@@ -446,9 +573,14 @@ run-wasi *args: build-wasi
 [script]
 run-wasm port="8080": build-wasm
     command -v python3 >/dev/null || { echo "Missing python3" >&2; exit 1; }
-    runtime="{{odin_home}}/core/sys/wasm/js/odin.js"
+    runtime={{quote(odin_home / "core/sys/wasm/js/odin.js")}}
     [[ -f "$runtime" ]] || { echo "Missing $runtime; run: just setup-odin" >&2; exit 1; }
+    if [[ -L "{{web_dir}}" || ( -d "{{web_dir}}" && ! -f "{{web_dir}}/.just-odin" ) ]]; then
+        echo 'Refusing to overwrite an unmanaged web directory' >&2
+        exit 1
+    fi
     mkdir -p "{{web_dir}}"
+    touch "{{web_dir}}/.just-odin"
     cp "{{web_binary}}" "$runtime" "{{web_dir}}/"
     cat > "{{web_dir}}/index.html" <<'EOF'
     <!doctype html>
@@ -470,8 +602,9 @@ run-wasm port="8080": build-wasm
     </body>
     </html>
     EOF
-    echo "Serving http://127.0.0.1:{{port}} (Ctrl-C to stop)"
-    python3 -m http.server "{{port}}" --bind 127.0.0.1 --directory "{{web_dir}}"
+    port={{quote(port)}}
+    echo "Serving http://127.0.0.1:$port (Ctrl-C to stop)"
+    python3 -m http.server "$port" --bind 127.0.0.1 --directory "{{web_dir}}"
 
 # Rerun on edits; refresh the list when files are added or removed. Requires entr.
 [group('run')]
@@ -482,7 +615,7 @@ watch:
         files="$(find "{{source}}" -type f -name '*.odin' -print)"
         [[ -n "$files" ]] || { echo "No .odin files under {{source}}" >&2; exit 1; }
         status=0
-        printf '%s\n' "$files" | entr -rcd just --justfile "{{justfile()}}" run || status=$?
+        printf '%s\n' "$files" | entr -rcd just --justfile {{quote(justfile())}} run || status=$?
         # entr exits 2 when directory entries change: rebuild the watch list.
         [[ "$status" -eq 2 ]] || exit "$status"
     done
@@ -492,17 +625,18 @@ watch:
 # Run @(test) procedures; extra flags go to `odin test`.
 [group('quality')]
 test *flags:
-    "{{odin}}" test "{{source}}" {{flags}}
+    @mkdir -p "{{out}}"
+    {{quote(odin)}} test "{{source}}" -out:"{{test_binary}}" "$@"
 
 # Type-check without generating code.
 [group('quality')]
 check:
-    "{{odin}}" check "{{source}}"
+    {{quote(odin)}} check "{{source}}"
 
 # Strict vet and style checks; warnings are errors.
 [group('quality')]
 lint:
-    "{{odin}}" check "{{source}}" -vet -vet-tabs -vet-style -strict-style -warnings-as-errors
+    {{quote(odin)}} check "{{source}}" -vet -vet-tabs -vet-style -strict-style -warnings-as-errors
 
 # Format only the selected package directory, not nested packages.
 [group('quality')]
@@ -510,7 +644,7 @@ lint:
 fmt:
     [[ -d "{{source}}" ]] || { echo "Missing {{source}}" >&2; exit 1; }
     while IFS= read -r -d '' file; do
-        "{{odinfmt}}" -w "$file"
+        {{quote(odinfmt)}} -w "$file"
     done < <(find "{{source}}" -maxdepth 1 -type f -name '*.odin' -print0)
 
 # Show formatting diffs without touching files.
@@ -520,14 +654,14 @@ fmt-check:
     [[ -d "{{source}}" ]] || { echo "Missing {{source}}" >&2; exit 1; }
     failed=0
     while IFS= read -r -d '' file; do
-        "{{odinfmt}}" "$file" | diff -u -L "$file" -L "$file (odinfmt)" "$file" - || failed=1
+        {{quote(odinfmt)}} "$file" | diff -u -L "$file" -L "$file (odinfmt)" "$file" - || failed=1
     done < <(find "{{source}}" -maxdepth 1 -type f -name '*.odin' -print0)
     exit "$failed"
 
 # Generate package documentation from doc comments.
 [group('quality')]
 doc:
-    "{{odin}}" doc "{{source}}"
+    {{quote(odin)}} doc "{{source}}"
 
 # Format, lint, test, build.
 [group('quality')]

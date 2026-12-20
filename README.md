@@ -1,6 +1,19 @@
-# Nova Raid
+<h1 align="center">
+  <img src="docs/media/logo.png" alt="Nova Raid" width="333">
+</h1>
 
-An 8-bit arcade shooter written in Odin using `vendor:raylib`. The game builds its sprites, scenery, lettering and sound effects at startup. No external assets are needed.
+<p align="center">
+  <a href="https://skorotkiewicz.github.io/nova-raid/"><img alt="Play in your browser" src="https://img.shields.io/badge/PLAY-IN%20BROWSER-7640b6?style=flat-square"></a>
+  <a href="https://github.com/skorotkiewicz/nova-raid/releases"><img alt="Download desktop builds" src="https://img.shields.io/badge/DOWNLOAD-DESKTOP-ce326b?style=flat-square"></a>
+  <a href="https://odin-lang.org/"><img alt="Written in Odin" src="https://img.shields.io/badge/LANGUAGE-ODIN-3266ad?style=flat-square"></a>
+  <a href="https://github.com/skorotkiewicz/just-odin"><img alt="Built with just-odin" src="https://img.shields.io/badge/BUILT%20WITH-just--odin-e58b27?style=flat-square"></a>
+</p>
+
+An 8-bit arcade shooter written in Odin with raylib. The game generates its sprites, scenery, lettering, and sound effects at startup. The game needs no external assets.
+
+<p align="center">
+  <a href="docs/media/gameplay.png"><img src="docs/media/gameplay.png" alt="Nova Raid gameplay: the ship fires three streams of shots past damaged bunkers into a multicolored alien formation" width="432"></a>
+</p>
 
 ## Play
 
@@ -47,6 +60,8 @@ just run-wasm 9000  # or choose another port
 `just build-wasm` produces a static site in `build/nova-raid-web/`. Upload the contents to a static host that serves `.wasm` as `application/wasm`. Use HTTP rather than opening `index.html` directly. Scores live in browser `localStorage` per origin (including the port), separately from the desktop score file.
 
 ## Development
+
+Nova Raid was built using [just-odin](https://github.com/skorotkiewicz/just-odin) for project setup, testing, and native and browser builds.
 
 `just build` creates an optimized native executable under `build/`. `just test` runs the simulation tests without opening a window. `just ci` also checks formatting, lints and builds; `just setup` installs the formatter and compiler if needed.
 

@@ -495,7 +495,7 @@ clean:
     rm -f -- '{{binary}}' '{{binary}}-run' '{{test_binary}}' '{{wasi_binary}}' '{{web_binary}}'
     web='{{web_dir}}'
     if [[ -d "$web" && ! -L "$web" && -f "$web/.just-odin" ]]; then
-        rm -f -- "$web/index.html" "$web/odin.js" "$web/{{name}}-web.wasm" "$web/.just-odin"
+        rm -f -- "$web/index.html" "$web/odin.js" "$web/game.js" "$web/game.wasm" "$web/{{name}}-web.wasm" "$web/.just-odin"
         rmdir "$web" 2>/dev/null || true
     fi
     rmdir '{{out}}' 2>/dev/null || true
@@ -545,9 +545,16 @@ build-release: (compile binary "-o:speed" "-no-bounds-check" "-disable-assert")
 [group('build')]
 build-wasi: (compile wasi_binary "-target:wasi_wasm32" "-o:size")
 
-# Browser module (wasm32, Odin JS runtime).
+# Browser build: use a project web linker when present, otherwise the Odin JS runtime.
 [group('build')]
-build-wasm: (compile web_binary "-target:js_wasm32" "-o:size")
+[script]
+build-wasm:
+    if [[ -f web/build.sh ]]; then
+        bash web/build.sh {{quote(odin)}} {{quote(source)}} {{quote(web_dir)}}
+    else
+        mkdir -p "{{out}}"
+        {{quote(odin)}} build "{{source}}" -out:{{quote(web_binary)}} -target:js_wasm32 -o:size
+    fi
 
 # --- run --------------------------------------------------------------------
 
@@ -573,6 +580,7 @@ run-wasi *args: build-wasi
 [script]
 run-wasm port="8080": build-wasm
     command -v python3 >/dev/null || { echo "Missing python3" >&2; exit 1; }
+    if [[ ! -f web/build.sh ]]; then
     runtime={{quote(odin_home / "core/sys/wasm/js/odin.js")}}
     [[ -f "$runtime" ]] || { echo "Missing $runtime; run: just setup-odin" >&2; exit 1; }
     if [[ -L "{{web_dir}}" || ( -d "{{web_dir}}" && ! -f "{{web_dir}}/.just-odin" ) ]]; then
@@ -602,6 +610,7 @@ run-wasm port="8080": build-wasm
     </body>
     </html>
     EOF
+    fi
     port={{quote(port)}}
     echo "Serving http://127.0.0.1:$port (Ctrl-C to stop)"
     python3 -m http.server "$port" --bind 127.0.0.1 --directory "{{web_dir}}"

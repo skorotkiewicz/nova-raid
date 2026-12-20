@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nova Raid</title>
+  <style>
+    body { margin: 0; height: 100dvh; display: grid; place-items: center;
+           background: #050419; color: #ffce42; font: bold 16px monospace; }
+    canvas { width: min(100vw, 160dvh); aspect-ratio: 8/5; image-rendering: pixelated; outline: none; }
+    #status { position: absolute; text-align: center; }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" width="432" height="270" tabindex="0" aria-label="Nova Raid. Space to start and fire, arrow keys to move, P to pause."></canvas>
+  <div id="status" role="status">LOADING NOVA RAID…</div>
+  <script>
+    const message = document.getElementById('status');
+    const canvas = document.getElementById('canvas');
+    function failed() {
+      message.textContent = 'Could not load Nova Raid. Check WebGL and reload.';
+      message.hidden = false;
+    }
+    var Module = {
+      canvas,
+      onAbort: failed,
+      onRuntimeInitialized() {
+        Module._web_start();
+        message.hidden = true;
+        canvas.focus();
+        function frame() {
+          Module._web_frame();
+          requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+        window.addEventListener('pagehide', event => {
+          if (!event.persisted) Module._web_leave();
+        });
+      }
+    };
+  </script>
+  <script src="game.js" onerror="failed()"></script>
+</body>
+</html>

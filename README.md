@@ -1,23 +1,32 @@
-# taito
+# Nova Raid
 
-An Odin project. Run `just` to list all recipes.
+An 8-bit arcade shooter written in Odin using `vendor:raylib`. The game builds its sprites, scenery, lettering and sound effects at startup. No external assets are needed.
 
-## Everyday commands
+## Play
 
-- `just run`: debug build and run; extra arguments go to the program
-- `just build`: optimized build into `build/`
-- `just watch`: rerun on file changes (requires entr)
-- `just test`: run @(test) procedures
-- `just fmt` / `just lint`: format / strict checks
-- `just ci`: fmt-check, lint, test, build
+```sh
+just setup-odin  # only needed if the project toolchain is missing
+just run
+```
 
-## WebAssembly
+Destroy each formation before it descends to your ship. Dodge pink bolts and catch gold tokens for six seconds of spread fire. Each cleared wave earns 500 bonus points. Your best score lasts until you quit.
 
-- `just run-wasi`: build and run the WASI module (requires wasmtime)
-- `just run-wasm`: build and serve the browser module at http://127.0.0.1:8080
+| Key | Action |
+| --- | --- |
+| Space / Enter | Start, resume or retry |
+| Left / Right or A / D | Move |
+| Space or Z | Hold to fire |
+| P | Pause or resume |
+| M | Toggle audio |
+| F11 | Toggle borderless fullscreen |
+| Esc | Pause, return to title, then quit |
 
-## Toolchain
+## Development
 
-- `just setup`: install missing Odin/OLS into `$ODIN_HOME`
-- `just update`: force-update to the selected releases
-- Pin versions with `ODIN_VERSION` / `OLS_VERSION` (default: latest)
+`just build` creates an optimized native executable under `build/`. `just test` runs the simulation tests without opening a window. `just ci` also checks formatting, lints and builds; `just setup` installs the formatter and compiler if needed.
+
+- `src/app.odin`: game simulation and state transitions
+- `src/art.odin`, `src/scenery.odin`, `src/logo.odin`: procedural textures and sprite grids
+- `src/ui.odin`: pixel font, menu, playfield and HUD
+- `src/audio.odin`: synthesized waveforms
+- `src/main.odin`: raylib resources, input and rendering loop

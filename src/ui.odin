@@ -158,8 +158,20 @@ playfield :: proc(g: ^Game, atlas: rl.Texture2D, hover, muted: bool, t: f32) {
 			)
 		}
 	}
-	if g.lives > 0 &&
-	   (g.shield <= 0 || int(g.shield * 12) % 2 == 0) {ship(atlas, int(g.x), SHIP_Y, 1, g.age)}
+	if g.lives > 0 {
+		if g.shield > 0 {
+			glow := u8(130 + 100 * math.sin(20 * g.age))
+			for side in ([2]int{-1, 1}) {
+				box(int(g.x) + side * 14, SHIP_Y - 4, 1, 9, CYAN, glow)
+				for sign in ([2]int{-1, 1}) {
+					for i in 0 ..< 4 {
+						box(int(g.x) + side * (13 - i), SHIP_Y + sign * (5 + i), 1, 1, CYAN, glow)
+					}
+				}
+			}
+		}
+		ship(atlas, int(g.x), SHIP_Y, 1, g.age)
+	}
 	if g.power > 0 {
 		box(int(g.x) - 11, SHIP_Y + 18, 23, 2, INK)
 		box(int(g.x) - 11, SHIP_Y + 18, int(23 * g.power / 6), 2, GOLD)
@@ -170,8 +182,8 @@ playfield :: proc(g: ^Game, atlas: rl.Texture2D, hover, muted: bool, t: f32) {
 	text(104, 11, "BEST", PINK); text(135, 11, fmt.tprintf("%06d", g.best), WHITE)
 	text(195, 11, fmt.tprintf("WAVE %02d", g.wave), GOLD)
 	if muted {text(262, 11, "MUTED", LILAC)} else {text(255, 11, "P PAUSE", LILAC)}
-	text(320, 11, "LIVES", CYAN)
-	for i in 0 ..< g.lives {stamp(atlas, SHIP, 360 + 24 * i, 14)}
+	text(307, 11, "LIVES", CYAN)
+	for i in 0 ..< g.lives {stamp(atlas, SHIP, 352 + 27 * i, 14)}
 	if g.mode == .Playing {return}
 	box(0, 29, WIDTH, HEIGHT - 29, 0x080422, 173)
 	if g.mode == .Cleared {

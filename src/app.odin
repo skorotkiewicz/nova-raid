@@ -24,6 +24,8 @@ Cue :: enum {
 	Launch,
 	Clear,
 	Lose,
+	Chip,
+	Flyby,
 }
 Input :: struct {
 	move:                     f32,
@@ -42,6 +44,11 @@ Particle :: struct {
 
 Game :: struct {
 	mode:                            Mode,
+	formation:                       Formation,
+	bunkers:                         [4]Bunker,
+	saucer:                          Saucer,
+	ufo_bonus, bonus_x:              f32,
+	boss:                            Mothership,
 	wave, lives, score, best:        int,
 	age, wait:                       f32,
 	x, cooldown, shield, power:      f32,
@@ -66,7 +73,7 @@ new_wave :: proc(g: ^Game) {
 	g.mode = .Playing
 	g.wave += 1
 	g.left = WIDTH / 2 - (COLS - 1) * 18
-	g.top = 53
+	g.top = 63
 	g.direction = 1
 	g.next_shot = 1.15
 	g.remaining = COUNT
@@ -74,13 +81,36 @@ new_wave :: proc(g: ^Game) {
 	g.cooldown = 0
 	g.bolts = {}
 	g.drops = {}
-	for &v in g.alive {v = true}
+	g.formation = Formation((g.wave - 1) % 5 % 4)
+	g.boss = {}
+	g.saucer = {
+		delay = 5.0,
+	}
+	g.ufo_bonus = 0
+	for &cover in g.bunkers {repair(&cover)}
+	if boss_wave(g.wave) {
+		hp := 24 + min(36, (g.wave / 5 - 1) * 6)
+		g.boss = {
+			x      = WIDTH / 2,
+			y      = 87,
+			hp     = hp,
+			max_hp = hp,
+		}
+		g.alive = {}
+		g.remaining = 0
+	} else {
+		for &v in g.alive {v = true}
+	}
 	g.cues += {.Launch}
 }
 
 alien_pos :: proc(g: ^Game, i: int) -> (x, y: f32) {
 	x = g.left + f32(i % COLS) * 36
-	y = g.top + f32(i / COLS) * 26 + 2 * math.sin(4 * g.age + f32(i % COLS) * 0.6)
+	y =
+		g.top +
+		formation_offset(g.formation, i % COLS) +
+		f32(i / COLS) * 26 +
+		2 * math.sin(4 * g.age + f32(i % COLS) * 0.6)
 	return
 }
 
@@ -145,12 +175,14 @@ advance_fleet :: proc(g: ^Game, dt: f32) {
 move_bolts :: proc(g: ^Game, dt: f32) {
 	for &b in g.bolts {
 		if !b.active {continue}
+		old_x, old_y := b.x, b.y
 		b.x += b.vx * dt
 		b.y += b.vy * dt
 		if b.y < 26 || b.y > HEIGHT || b.x < 0 || b.x > WIDTH {
 			b.active = false
 			continue
 		}
+		if erode(g, b, old_x, old_y) {b.active = false; continue}
 		if b.vy > 0 {
 			if g.shield <= 0 && abs(b.x - g.x) < 9 && abs(b.y - SHIP_Y) < 8 {
 				b.active = false
@@ -161,6 +193,7 @@ move_bolts :: proc(g: ^Game, dt: f32) {
 			}
 			continue
 		}
+		if hit_special(g, b.x, b.y) {b.active = false; continue}
 		for &alive, i in g.alive {
 			if !alive {continue}
 			x, y := alien_pos(g, i)
@@ -238,14 +271,20 @@ update :: proc(g: ^Game, input: Input, dt: f32) {
 		g.cooldown = 0.145
 		g.cues += {.Fire}
 	}
-	advance_fleet(g, dt)
+	if boss_wave(g.wave) {
+		advance_boss(g, dt)
+	} else {
+		g.ufo_bonus = max(0, g.ufo_bonus - dt)
+		advance_saucer(g, dt)
+		advance_fleet(g, dt)
+	}
 	move_bolts(g, dt)
 	if g.lives <= 0 {
 		g.lives = 0
 		g.mode = .Over
 		g.wait = 0.45
 		g.cues += {.Lose}
-	} else if g.remaining == 0 {
+	} else if g.remaining == 0 && g.boss.hp == 0 {
 		g.mode = .Cleared
 		g.wait = 1.5
 		g.score += 500

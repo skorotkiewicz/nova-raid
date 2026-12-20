@@ -43,6 +43,7 @@ glyphs := [128][7]u8 {
 	'8' = {14, 17, 17, 14, 17, 17, 14},
 	'9' = {14, 17, 17, 15, 1, 1, 14},
 	'<' = {0, 4, 8, 31, 8, 4, 0},
+	'+' = {0, 4, 4, 31, 4, 4, 0},
 	'>' = {0, 4, 2, 31, 2, 4, 0},
 }
 
@@ -123,13 +124,17 @@ menu :: proc(atlas: rl.Texture2D, t: f32, hover, muted: bool) {
 	ship(atlas, WIDTH / 2, 204 + int(2 * math.sin(t * 4)), 2, t)
 	box(0, 240, WIDTH, 30, 0x0b0724)
 	box(0, 240, WIDTH, 1, 0x503783)
-	keycap(55, "<"); keycap(72, ">"); text(92, 251, "MOVE", LILAC)
-	keycap(142, "SPACE"); text(186, 251, "FIRE", LILAC)
-	keycap(236, "P"); text(256, 251, "PAUSE", LILAC)
-	keycap(312, "M"); text(332, 251, muted ? "MUTED" : "SOUND", muted ? PINK : LILAC)
+	keycap(21, "<"); keycap(38, ">"); text(58, 251, "MOVE", LILAC)
+	keycap(103, "SPACE"); text(147, 251, "FIRE", LILAC)
+	keycap(193, "P"); text(213, 251, "PAUSE", LILAC)
+	keycap(265, "M"); text(285, 251, muted ? "MUTED" : "SOUND", muted ? PINK : LILAC)
+	keycap(337, "H"); text(357, 251, "SCORES", LILAC)
 }
 
 playfield :: proc(g: ^Game, atlas: rl.Texture2D, hover, muted: bool, t: f32) {
+	draw_bunkers(g)
+	draw_saucer(g)
+	draw_boss(g)
 	for alive, i in g.alive {
 		if !alive {continue}
 		x, y := alien_pos(g, i)
@@ -187,7 +192,7 @@ playfield :: proc(g: ^Game, atlas: rl.Texture2D, hover, muted: bool, t: f32) {
 	if g.mode == .Playing {return}
 	box(0, 29, WIDTH, HEIGHT - 29, 0x080422, 173)
 	if g.mode == .Cleared {
-		center(113, "WAVE CLEAR", GOLD, 3)
+		center(113, boss_wave(g.wave) ? "BOSS DOWN" : "WAVE CLEAR", GOLD, 3)
 		center(148, "500 BONUS", WHITE, 2)
 		return
 	}

@@ -14,6 +14,8 @@ make_sound :: proc(cue: Cue) -> rl.Sound {
 		.Launch = 340,
 		.Clear  = 550,
 		.Lose   = 750,
+		.Chip   = 64,
+		.Flyby  = 440,
 	}
 	count := rate * length[cue] / 1000
 	phase: f32
@@ -22,6 +24,10 @@ make_sound :: proc(cue: Cue) -> rl.Sound {
 		t := f32(i) / f32(count)
 		freq, noise: f32
 		switch cue {
+		case .Chip:
+			freq = 166; noise = 0.8
+		case .Flyby:
+			freq = 450 + f32(int(t * 12) % 3) * 100
 		case .Fire:
 			freq = 1100 - 900 * t
 		case .Burst:

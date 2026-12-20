@@ -29,6 +29,18 @@ Press **H** on the title screen to view the ten highest scores. Runs are recorde
 | F11 | Toggle borderless fullscreen |
 | Esc | Pause, return to title, then quit |
 
+## Play in a browser
+
+Install Emscripten and put `emcc` on your PATH (on Arch Linux, `source /etc/profile.d/emscripten.sh` after installation). If you need the Odin toolchain, run `just setup` first.
+
+```sh
+just doctor
+just run-wasm       # open http://127.0.0.1:8080
+just run-wasm 9000  # or choose another port
+```
+
+`just build-wasm` produces a static site in `build/taito-web/`. Upload the contents to a static host that serves `.wasm` as `application/wasm`. Use HTTP rather than opening `index.html` directly. Scores live in browser `localStorage` per origin (including the port), separately from the desktop score file.
+
 ## Development
 
 `just build` creates an optimized native executable under `build/`. `just test` runs the simulation tests without opening a window. `just ci` also checks formatting, lints and builds; `just setup` installs the formatter and compiler if needed.
@@ -37,5 +49,6 @@ Press **H** on the title screen to view the ten highest scores. Runs are recorde
 - `src/art.odin`, `src/scenery.odin`, `src/logo.odin`, `src/encounter_art.odin`: procedural textures and sprite grids
 - `src/ui.odin`: pixel font, menu, playfield and HUD
 - `src/audio.odin`, `src/music.odin`: synthesized effects and streaming chiptune sequencer
-- `src/scores.odin`: local leaderboard and persistence
+- `src/scores.odin`, `src/scores_file.odin`: shared leaderboard and desktop score file
+- `src/browser.odin`, `web/`: browser callbacks, HTML shell and local storage
 - `src/main.odin`: raylib resources, input and rendering loop

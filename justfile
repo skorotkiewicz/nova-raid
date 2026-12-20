@@ -11,7 +11,7 @@ set positional-arguments := true
 # Read once, next to the justfile. Treat TOML as data, never as shell commands.
 parsed := ```
     python3 - <<'PY'
-    import os, re, sys
+    import json, os, re, sys
     from pathlib import Path
     if sys.version_info < (3, 11):
         sys.exit('just-odin requires Python 3.11+ for tomllib')
@@ -51,7 +51,7 @@ parsed := ```
     default = re.sub(r'[^A-Za-z0-9_.-]+', '-', Path.cwd().name).strip('.-') or 'app'
     name = setting('project', 'name', default)
     if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', name):
-        fail('project.name must be a filename like nova-raid')
+        fail('project.name must be a filename like my-app')
     source = directory('source', 'src')
     output = directory('output', 'build')
     if output == Path('.') or output == source or output in source.parents:
@@ -64,18 +64,57 @@ parsed := ```
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+-]*', tag):
             fail(f'invalid {key} release tag: {tag!r}')
         print(f'{key}={tag}')
+
+    # Print normalized TOML for just config and the web recipes. No shell evaluation.
+    builder = setting('web', 'builder', 'odin')
+    web = data.get('web', {})
+    options = {
+        'odin': (),
+        'emscripten': ('shell', 'libraries', 'js_libraries', 'exports'),
+        'custom': ('script',),
+    }
+    if builder not in options:
+        fail('web.builder must be odin, emscripten, or custom')
+    unknown = web.keys() - {'builder', *options[builder]}
+    if unknown:
+        fail(f'unsupported [web] settings for {builder}: {sorted(unknown)}')
+    if builder == 'custom' and 'script' not in web:
+        fail('web.script is required for the custom builder')
+    print(f'[web]\nbuilder = "{builder}"')
+    for key in options[builder]:
+        if key not in web:
+            continue
+        value = web[key]
+        items = [value] if key in ('script', 'shell') else value
+        if not isinstance(items, list) or not all(isinstance(s, str) and s.strip() for s in items):
+            fail(f'invalid web.{key}: expected a path or array of non-empty strings')
+        for item in items:
+            if key == 'exports':
+                if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', item):
+                    fail(f'invalid web export: {item!r}')
+                continue
+            if key == 'libraries' and item == 'raylib':
+                continue
+            path = Path(item)
+            if (path.is_absolute() or '..' in path.parts or '.git' in path.parts or
+                    not re.fullmatch(r'[A-Za-z0-9_./ -]+', item) or str(path).startswith('-') or
+                    not path.resolve().is_relative_to(Path.cwd())):
+                fail(f'invalid project-relative path in web.{key}: {item!r}')
+        print(f'{key} = {json.dumps(value)}')
     PY
     ```
 
 # --dry-run deliberately skips backticks. Use explicit placeholders for that preview.
 settings := if parsed =~ '^name=' { parsed } else {
-    "name=<name>\nsource=<source>\noutput=<output>\nodin=latest\nols=latest"
+    "name=<name>\nsource=<source>\noutput=<output>\nodin=latest\nols=latest\n[web]\nbuilder = \"odin\""
 }
 name         := replace_regex(settings, '(?ms)\A.*?^name=([^\n]+).*\z', '$1')
 source       := replace_regex(settings, '(?ms)\A.*?^source=([^\n]+).*\z', '$1')
 out          := replace_regex(settings, '(?ms)\A.*?^output=([^\n]+).*\z', '$1')
 odin_version := replace_regex(settings, '(?ms)\A.*?^odin=([^\n]+).*\z', '$1')
 ols_version  := replace_regex(settings, '(?ms)\A.*?^ols=([^\n]+).*\z', '$1')
+
+web_config   := replace_regex(settings, '(?ms)\A.*?^\[web\]\n', "[web]\n")
 
 # Keep the original default installation. A pin selects an isolated pair of tools,
 # so switching projects never replaces another project's compiler or formatter.
@@ -131,11 +170,12 @@ config:
     odin = "{{odin_version}}"
     ols = "{{ols_version}}"
     TOML
+    printf '\n%s\n' {{quote(web_config)}}
 
 # Diagnose the selected toolchain without installing or changing anything.
 [group('toolchain')]
 [script]
-doctor:
+doctor: && (web-task "doctor")
     home={{quote(odin_home)}}
     printf 'Project: %s (%s → %s)\nToolchain: %s\n' '{{name}}' '{{source}}' '{{binary}}' "$home"
     missing=0
@@ -471,7 +511,14 @@ init template="cli": (validate-template template) setup
 	## WebAssembly
 
 	- `just run-wasi`: build and run the WASI module (requires wasmtime)
+	- `just build-wasm`: publish `{{out}}/{{name}}-web/` for static hosting
 	- `just run-wasm`: build and serve the browser module at http://127.0.0.1:8080
+	- `[web]` is optional. The default `builder = "odin"` uses `js_wasm32` and `odin.js`.
+	- `builder = "emscripten"` requires `emcc` and a freestanding WASM entry point.
+	  Set `shell` (HTML), `libraries` (e.g. `["raylib"]` or local archives),
+	  `js_libraries` (JS files) and `exports` (function names without the C prefix) as needed.
+	- `builder = "custom"` runs the Bash file at `script` with the compiler, source directory
+	  and staging directory as arguments. Write `index.html` and assets to the staging directory.
 
 	## Toolchain
 
@@ -491,13 +538,8 @@ init template="cli": (validate-template template) setup
 # Delete known generated files only. Preserve source, configuration and unrelated files.
 [group('project')]
 [script]
-clean:
+clean: (web-task "clean")
     rm -f -- '{{binary}}' '{{binary}}-run' '{{test_binary}}' '{{wasi_binary}}' '{{web_binary}}'
-    web='{{web_dir}}'
-    if [[ -d "$web" && ! -L "$web" && -f "$web/.just-odin" ]]; then
-        rm -f -- "$web/index.html" "$web/odin.js" "$web/game.js" "$web/game.wasm" "$web/{{name}}-web.wasm" "$web/.just-odin"
-        rmdir "$web" 2>/dev/null || true
-    fi
     rmdir '{{out}}' 2>/dev/null || true
 
 # Uninstall the selected toolchain only, after confirmation.
@@ -545,16 +587,157 @@ build-release: (compile binary "-o:speed" "-no-bounds-check" "-disable-assert")
 [group('build')]
 build-wasi: (compile wasi_binary "-target:wasi_wasm32" "-o:size")
 
-# Browser build: use a project web linker when present, otherwise the Odin JS runtime.
+# Build a static site using the selected [web] builder. No implicit project hooks.
 [group('build')]
+build-wasm: (web-task "build")
+
+# Stage every builder's output before publishing. The marker lists only generated files.
+[private]
 [script]
-build-wasm:
-    if [[ -f web/build.sh ]]; then
-        bash web/build.sh {{quote(odin)}} {{quote(source)}} {{quote(web_dir)}}
-    else
-        mkdir -p "{{out}}"
-        {{quote(odin)}} build "{{source}}" -out:{{quote(web_binary)}} -target:js_wasm32 -o:size
-    fi
+web-task action:
+    python3 - {{quote(action)}} {{quote(web_config)}} {{quote(odin)}} {{quote(source)}} {{quote(web_dir)}} <<'PY'
+    import json, shutil, subprocess, sys, tempfile, tomllib
+    from pathlib import Path
+
+    action, config, compiler, source, destination = sys.argv[1:]
+    web = tomllib.loads(config)['web']
+    builder = web['builder']
+    home = Path(compiler).parent
+    dest = Path(destination)
+    marker = dest / '.just-odin'
+    wasm_name = '{{name}}-web.wasm'
+    runtime = home / 'core/sys/wasm/js/odin.js'
+    raylib = home / 'vendor/raylib/wasm/libraylib.web.a'
+    libs = [raylib if lib == 'raylib' else Path(lib) for lib in web.get('libraries', [])]
+
+    def run(*cmd):
+        result = subprocess.run(cmd)
+        if result.returncode:
+            sys.exit(result.returncode)
+
+    def build(site, work):
+        if builder == 'custom':
+            run('bash', web['script'], compiler, source, site)
+        elif builder == 'odin':
+            run(compiler, 'build', source, '-target:js_wasm32', '-o:size', f'-out:{work/wasm_name}')
+            shutil.copyfile(work/wasm_name, site/wasm_name)
+            shutil.copyfile(runtime, site/'odin.js')
+            (site/'index.html').write_text('''<!doctype html>
+    <meta charset="utf-8">
+    <title>{{name}}</title>
+    <style>body{background:#111;color:#8f8;font:14px/1.4 monospace}</style>
+    <pre id="console"></pre>
+    <script src="odin.js"></script>
+    <script>
+    const output = document.getElementById('console');
+    odin.runWasm("{{name}}-web.wasm", output).catch(err => { output.textContent += String(err); });
+    </script>
+    ''', encoding='utf-8')
+        else:
+            obj = work/'main.o'
+            flags, link = [], []
+            if 'raylib' in web.get('libraries', []):
+                # env.o requests plain symbols for the final Emscripten link.
+                flags.append('-define:RAYLIB_WASM_LIB=env.o')
+                link.append('-sUSE_GLFW=3')
+            if 'shell' in web:
+                link.extend(['--shell-file', web['shell']])
+            if web.get('exports'):
+                link.append('-sEXPORTED_FUNCTIONS=' + ','.join('_' + fn for fn in web['exports']))
+            for library in web.get('js_libraries', []):
+                link.extend(['--js-library', library])
+            run(compiler, 'build', source, '-target:freestanding_wasm32', '-build-mode:obj',
+                '-no-entry-point', '-o:size', *flags, f'-out:{obj}')
+            run('emcc', obj, *libs, '-O2', '--no-entry', '-sSTACK_SIZE=2MB', *link, '-o', site/'index.html')
+
+    def checked_file(name):
+        rel = Path(name)
+        path = dest / rel
+        if (rel.is_absolute() or not rel.parts or '..' in rel.parts or path == marker or
+                any(p.is_symlink() for p in (path, *path.parents))):
+            sys.exit(f'Unsafe web output: {name}')
+        return path
+
+    def remove_files(names):
+        parents = set()
+        for name in names:
+            path = checked_file(name)
+            path.unlink(missing_ok=True)
+            while path.parent != dest:
+                path = path.parent
+                parents.add(path)
+        for directory in sorted(parents, key=lambda p: len(p.parts), reverse=True):
+            if directory.is_dir() and not any(directory.iterdir()):
+                directory.rmdir()
+
+    def publish():
+        if dest.is_symlink() or marker.is_symlink() or (dest.exists() and not marker.is_file()):
+            if action == 'clean':
+                return
+            sys.exit(f'Refusing to overwrite unmanaged web directory: {dest}')
+        previous = set()
+        if marker.exists():
+            text = marker.read_text()
+            # Older justfiles marked a managed directory with an empty file.
+            names = json.loads(text) if text else ['index.html', 'odin.js', wasm_name]
+            if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                sys.exit(f'Invalid web output list: {marker}')
+            previous = set(names)
+        for name in previous:
+            checked_file(name)
+        if action == 'clean':
+            remove_files(previous)
+            if marker.exists():
+                if any(entry != marker for entry in dest.iterdir()):
+                    marker.write_text('[]')  # Allow a rebuild beside unrelated files.
+                else:
+                    marker.unlink()
+                    dest.rmdir()
+            return
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent.resolve()) as tmp:
+            work = Path(tmp)
+            site = work / 'site'
+            site.mkdir()
+            build(site, work)
+            if site.is_symlink() or not (site/'index.html').is_file():
+                sys.exit('Web builder must produce index.html in its output directory')
+            files = set()
+            for path in site.rglob('*'):
+                if path.is_symlink():
+                    sys.exit(f'Symlinks not supported in web output: {path}')
+                if path.is_file():
+                    name = str(path.relative_to(site))
+                    if checked_file(name).exists() and name not in previous:
+                        sys.exit(f'Refusing to replace unrelated file: {dest/name}')
+                    files.add(name)
+            dest.mkdir(exist_ok=True)
+            for name in files:
+                (dest/name).parent.mkdir(parents=True, exist_ok=True)
+                (site/name).replace(dest/name)
+            remove_files(previous - files)
+            marker.write_text(json.dumps(sorted(files)))
+            if builder == 'odin':
+                (work/wasm_name).replace(dest.parent / wasm_name)
+            print(f'Browser build: {dest}/index.html')
+
+    try:
+        if action != 'clean':
+            if builder == 'emscripten' and not shutil.which('emcc'):
+                sys.exit('Missing emcc: activate Emscripten before building for the browser.')
+            required = [runtime] if builder == 'odin' else libs.copy()
+            required += [Path(web[key]) for key in ('shell', 'script') if key in web]
+            required += [Path(js) for js in web.get('js_libraries', [])]
+            for path in required:
+                if not path.is_file():
+                    sys.exit(f'Missing web input: {path}')
+        if action == 'doctor':
+            print(f'Web: {builder} (inputs found)')
+        else:
+            publish()
+    except (OSError, ValueError) as err:
+        sys.exit(f'Web {action}: {err}')
+    PY
 
 # --- run --------------------------------------------------------------------
 
@@ -579,38 +762,6 @@ run-wasi *args: build-wasi
 [group('run')]
 [script]
 run-wasm port="8080": build-wasm
-    command -v python3 >/dev/null || { echo "Missing python3" >&2; exit 1; }
-    if [[ ! -f web/build.sh ]]; then
-    runtime={{quote(odin_home / "core/sys/wasm/js/odin.js")}}
-    [[ -f "$runtime" ]] || { echo "Missing $runtime; run: just setup-odin" >&2; exit 1; }
-    if [[ -L "{{web_dir}}" || ( -d "{{web_dir}}" && ! -f "{{web_dir}}/.just-odin" ) ]]; then
-        echo 'Refusing to overwrite an unmanaged web directory' >&2
-        exit 1
-    fi
-    mkdir -p "{{web_dir}}"
-    touch "{{web_dir}}/.just-odin"
-    cp "{{web_binary}}" "$runtime" "{{web_dir}}/"
-    cat > "{{web_dir}}/index.html" <<'EOF'
-    <!doctype html>
-    <html lang="en">
-    <head>
-    <meta charset="utf-8">
-    <title>{{name}}</title>
-    <style>body{background:#111;color:#8f8;font:14px/1.4 monospace}</style>
-    </head>
-    <body>
-    <pre id="console"></pre>
-    <script src="odin.js"></script>
-    <script>
-    odin.runWasm("{{name}}-web.wasm", document.getElementById("console")).catch(err => {
-    	document.getElementById("console").textContent += String(err);
-    	console.error(err);
-    });
-    </script>
-    </body>
-    </html>
-    EOF
-    fi
     port={{quote(port)}}
     echo "Serving http://127.0.0.1:$port (Ctrl-C to stop)"
     python3 -m http.server "$port" --bind 127.0.0.1 --directory "{{web_dir}}"

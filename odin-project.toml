@@ -6,3 +6,10 @@ output = "build"
 [toolchain]
 odin = "latest"
 ols = "latest"
+
+[web]
+builder = "emscripten"
+shell = "web/index.html"
+libraries = ["raylib"]
+js_libraries = ["web/storage.js"]
+exports = ["web_start", "web_frame", "web_leave"]

@@ -40,12 +40,13 @@ main :: proc() {
 		if rl.IsKeyPressed(.M) && audio {muted = !muted}
 		back := rl.IsKeyPressed(.ESCAPE)
 		if back && game.mode == .Title {break}
-		w, h := int(rl.GetScreenWidth()), int(rl.GetScreenHeight())
-		scale := max(1, min(w / WIDTH, h / HEIGHT))
+		w, h := f32(rl.GetScreenWidth()), f32(rl.GetScreenHeight())
+		scale := min(w / WIDTH, h / HEIGHT)
+		if scale <= 0 {continue}
 		x, y := (w - WIDTH * scale) / 2, (h - HEIGHT * scale) / 2
-		mx := (int(rl.GetMouseX()) - x) / scale
-		my := (int(rl.GetMouseY()) - y) / scale
-		button_y := game.mode == .Title ? 141 : 151
+		mx := (f32(rl.GetMouseX()) - x) / scale
+		my := (f32(rl.GetMouseY()) - y) / scale
+		button_y: f32 = game.mode == .Title ? 141 : 151
 		hover :=
 			(game.mode == .Title || game.mode == .Paused || game.mode == .Over) &&
 			abs(mx - WIDTH / 2) < 85 &&
@@ -82,7 +83,7 @@ main :: proc() {
 		rl.DrawTexturePro(
 			canvas.texture,
 			src,
-			{f32(x), f32(y), f32(WIDTH * scale), f32(HEIGHT * scale)},
+			{x, y, WIDTH * scale, HEIGHT * scale},
 			{},
 			0,
 			rl.WHITE,

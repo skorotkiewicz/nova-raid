@@ -55,7 +55,8 @@ load_scores :: proc() -> Board {
 
 save_scores :: proc(board: Board) -> bool {
 	dir := score_dir()
-	if dir == "" || os.make_directory_all(dir) != nil {return false}
+	if !os.exists(dir) && os.make_directory_all(dir) != nil {return false}
+	// if dir == "" || os.make_directory_all(dir) != nil {return false}
 	buf: [512]byte
 	n := 0
 	for r in board {

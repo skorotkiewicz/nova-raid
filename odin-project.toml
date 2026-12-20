@@ -1,0 +1,8 @@
+[project]
+name = "taito"
+source = "src"
+output = "build"
+
+[toolchain]
+odin = "latest"
+ols = "latest"
